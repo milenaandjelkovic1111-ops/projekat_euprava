@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="sr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Е-Управа: Здравство и образовање у Зрењанину</title>
+    <!-- Bootstrap 5 CSS -->
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <!-- Leaflet CSS -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <style>
+        body { background-color: #f4f6f9; }
+        #map { height: 520px; width: 100%; border-radius: 8px; }
+        .card { box-shadow: 0 2px 8px rgba(0,0,0,0.08); border: none; }
+        .legend-dot { display: inline-block; width: 12px; height: 12px; border-radius: 50%; margin-right: 6px; }
+    </style>
+</head>
+<body>
+
+<nav class="navbar navbar-dark bg-primary mb-4">
+    <div class="container">
+        <span class="navbar-brand mb-0 h1">Технологије е-управе — Отворени подаци града Зрењанина</span>
+    </div>
+</nav>
+
+<div class="container pb-5">
+    <!-- Картице са укупним бројем -->
+    <div class="row mb-4">
+        <div class="col-md-4">
+            <div class="card text-white bg-danger mb-3">
+                <div class="card-body">
+                    <h5 class="card-title">Здравствене установе и апотеке</h5>
+                    <p class="card-text display-6 fw-bold">{{ ukupno_zdravstvo }}</p>
+                    <small>Извор: data.gov.rs (Скуп 1)</small>
+                </div>
+            </div>
+        </div>
+        <div class="col-md-4">
+            <div class="card text-white bg-primary mb-3">
+                <div class="card-body">
+                    <h5 class="card-title">Образовне установе и вртићи</h5>
+                    <p class="card-text display-6 fw-bold">{{ ukupno_skole }}</p>
+                    <small>Извор: data.gov.rs (Скуп 2)</small>
+                </div>
+            </div>
+        </div>
+        <div class="col-md-4">
+            <div class="card text-white bg-success mb-3">
+                <div class="card-body">
+                    <h5 class="card-title">Укупно гео-лоцираних објеката</h5>
+                    <p class="card-text display-6 fw-bold">{{ ukupno_zdravstvo|add:ukupno_skole }}</p>
+                    <small>Приказано на интерактивној мапи</small>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Веб мапа -->
+    <div class="card mb-4">
+        <div class="card-header bg-white d-flex justify-content-between align-items-center">
+            <h5 class="mb-0">Просторно-географски приказ установа (Leaflet / Esri Street Map)</h5>
+            <div>
+                <span class="me-3"><span class="legend-dot" style="background:#dc3545;"></span>Здравство</span>
+                <span><span class="legend-dot" style="background:#0d6efd;"></span>Образовање</span>
+            </div>
+        </div>
+        <div class="card-body">
+            <div id="map"></div>
+            <small class="text-muted mt-2 d-block">Користи контролу слојева у горњем десном углу мапе за укључивање/искључивање здравствених и школских установа.</small>
+        </div>
+    </div>
+
+    <!-- Графикони -->
+    <div class="row mb-4">
+        <div class="col-md-6 mb-3">
+            <div class="card h-100">
+                <div class="card-header bg-white">
+                    <h5 class="mb-0">Здравствене установе по категоријама</h5>
+                </div>
+                <div class="card-body">
+                    <canvas id="zdravstvoChart"></canvas>
+                </div>
+            </div>
+        </div>
+        <div class="col-md-6 mb-3">
+            <div class="card h-100">
+                <div class="card-header bg-white">
+                    <h5 class="mb-0">Образовне установе по категоријама</h5>
+                </div>
+                <div class="card-body">
+                    <canvas id="skoleChart"></canvas>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Упоредни графикон оба скупа -->
+    <div class="card mb-4">
+        <div class="card-header bg-white">
+            <h5 class="mb-0">Упоредни приказ обима јавне инфраструктуре (Скуп 1 vs Скуп 2)</h5>
+        </div>
+        <div class="card-body" style="max-height: 320px; display: flex; justify-content: center;">
+            <canvas id="poredjenjeChart"></canvas>
+        </div>
+    </div>
+</div>
+
+<!-- Скрипте: Leaflet & Chart.js -->
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+
+<script>
+    // Подаци из Django контекста
+    const zdravstvoData = {{ zdravstvo_mapa_json|safe }};
+    const skoleData = {{ skole_mapa_json|safe }};
+    const zdravstvoChartData = {{ zdravstvo_chart_json|safe }};
+    const skoleChartData = {{ skole_chart_json|safe }};
+
+    // 1. Иницијализација мапе (центар Зрењанина)
+    const map = L.map('map').setView([45.381, 20.390], 13);
+
+    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', {
+        attribution: 'Tiles &copy; Esri &mdash; Source: Esri, DeLorme, NAVTEQ',
+        maxZoom: 19
+    }).addTo(map);
+
+    const zdravstvoLayer = L.layerGroup();
+    const skoleLayer = L.layerGroup();
+
+    // Маркери за здравствене установе (црвени кругови)
+    zdravstvoData.forEach(item => {
+        L.circleMarker([item.lat, item.lon], {
+            radius: 7,
+            fillColor: '#dc3545',
+            color: '#fff',
+            weight: 1.5,
+            opacity: 1,
+            fillOpacity: 0.85
+        }).bindPopup(`
+            <strong>${item.naziv}</strong><br>
+            <span class="badge bg-danger">${item.kategorija}</span><br>
+            Адреса: ${item.adresa}<br>
+            Телефон: ${item.telefon}
+        `).addTo(zdravstvoLayer);
+    });
+
+    // Маркери за образовне установе (плави кругови)
+    skoleData.forEach(item => {
+        L.circleMarker([item.lat, item.lon], {
+            radius: 7,
+            fillColor: '#0d6efd',
+            color: '#fff',
+            weight: 1.5,
+            opacity: 1,
+            fillOpacity: 0.85
+        }).bindPopup(`
+            <strong>${item.naziv}</strong><br>
+            <span class="badge bg-primary">${item.kategorija}</span><br>
+            Адреса: ${item.adresa}<br>
+            Телефон: ${item.telefon}
+        `).addTo(skoleLayer);
+    });
+
+    zdravstvoLayer.addTo(map);
+    skoleLayer.addTo(map);
+
+    // Контрола за укључивање/искључивање слојева
+    L.control.layers(null, {
+        "Здравствене установе и апотеке": zdravstvoLayer,
+        "Школе и вртићи": skoleLayer
+    }, { collapsed: false }).addTo(map);
+
+    // 2. Графикон 1: Здравство (Bar chart)
+    new Chart(document.getElementById('zdravstvoChart'), {
+        type: 'bar',
+        data: {
+            labels: zdravstvoChartData.map(x => x.kategorija),
+            datasets: [{
+                label: 'Број установа',
+                data: zdravstvoChartData.map(x => x.broj),
+                backgroundColor: '#dc3545'
+            }]
+        },
+        options: {
+            indexAxis: 'y',
+            responsive: true,
+            plugins: { legend: { display: false } }
+        }
+    });
+
+    // 3. Графикон 2: Образовање (Bar chart)
+    new Chart(document.getElementById('skoleChart'), {
+        type: 'bar',
+        data: {
+            labels: skoleChartData.map(x => x.kategorija),
+            datasets: [{
+                label: 'Број установа',
+                data: skoleChartData.map(x => x.broj),
+                backgroundColor: '#0d6efd'
+            }]
+        },
+        options: {
+            indexAxis: 'y',
+            responsive: true,
+            plugins: { legend: { display: false } }
+        }
+    });
+
+    // 4. Графикон 3: Упоредни Doughnut графикон
+    new Chart(document.getElementById('poredjenjeChart'), {
+        type: 'doughnut',
+        data: {
+            labels: ['Здравствене установе и апотеке', 'Образовне установе и вртићи'],
+            datasets: [{
+                data: [zdravstvoData.length, skoleData.length],
+                backgroundColor: ['#dc3545', '#0d6efd']
+            }]
+        },
+        options: { responsive: true }
+    });
+</script>
+
+</body>
+</html>
